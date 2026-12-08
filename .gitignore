@@ -8,3 +8,7 @@ venv/
 .env
 .env.*
 worker.env
+
+# Lokale notater og prosjektinstruksjoner
+docs/
+CLAUDE.md
