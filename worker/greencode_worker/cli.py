@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import argparse
+import ctypes
 import json
 import os
 import re
@@ -21,10 +22,11 @@ from pathlib import Path
 from . import __version__
 from .client import ApiClient, ApiError
 from .energy import EstimateBackend, RaplBackend, pick_backend
-from .runner import CommandFailed, measure_command
+from .runner import CommandFailed, _run_once, measure_command, safe_env
 
 # Samme regel som i API-et. Workeren sjekker selv også, i tilfelle API-et er kompromittert.
 _REF_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._/-]*$")
+SETUP_TIMEOUT_SECONDS = 1800
 
 
 class JobRejected(RuntimeError):
@@ -67,8 +69,10 @@ def cmd_measure(args: argparse.Namespace) -> int:
 
 
 def _git(*args: str, cwd: Path | None = None) -> str:
+    env = safe_env({"GIT_TERMINAL_PROMPT": "0", "GIT_CONFIG_NOSYSTEM": "1",
+                    "GIT_CONFIG_GLOBAL": os.devnull})
     return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True,
-                          text=True, timeout=300).stdout.strip()
+                          text=True, timeout=300, env=env, stdin=subprocess.DEVNULL).stdout.strip()
 
 
 def _check_job(job: dict) -> None:
@@ -84,6 +88,19 @@ def _clone(url: str, ref: str, dest: Path) -> None:
     _git("-c", "protocol.allow=never", "-c", "protocol.https.allow=always",
          "clone", "--depth", "1", "--no-recurse-submodules", "--branch", ref,
          "--", url, str(dest))
+
+
+def _make_non_dumpable() -> None:
+    """Gjør /proc/<pid>/environ og ptrace utilgjengelig for andre prosesser som
+    samme bruker, også koden vi måler. Ellers kunne den lest tokenet fra foreldre-
+    prosessen. Barneprosesser blir vanlige igjen ved exec. Bare Linux."""
+    if not sys.platform.startswith("linux"):
+        return
+    try:
+        PR_SET_DUMPABLE = 4
+        ctypes.CDLL(None, use_errno=True).prctl(PR_SET_DUMPABLE, 0, 0, 0, 0)
+    except (OSError, AttributeError) as e:
+        print(f"Advarsel: klarte ikke å skjule prosessminnet ({e}).", file=sys.stderr)
 
 
 HEARTBEAT_SECONDS = 60
@@ -141,7 +158,7 @@ def process_job(job: dict, client: ApiClient, backend_name: str | None,
             payload["commit_sha"] = _git("rev-parse", "HEAD", cwd=src)
             if job.get("setup"):
                 print(f"Setup (måles ikke): {job['setup']}")
-                subprocess.run(job["setup"], shell=True, cwd=src, check=True, timeout=1800)
+                _run_once(job["setup"], src, SETUP_TIMEOUT_SECONDS)
             backend = pick_backend(backend_name)
             result = measure_command(
                 job["command"], backend, cwd=src, iterations=job["iterations"],
@@ -168,7 +185,11 @@ def process_job(job: dict, client: ApiClient, backend_name: str | None,
 
 
 def cmd_run(args: argparse.Namespace) -> int:
-    client = ApiClient(_env("GREENCODE_API_URL"), _env("GREENCODE_WORKER_TOKEN"))
+    _make_non_dumpable()
+    try:
+        client = ApiClient(_env("GREENCODE_API_URL"), _env("GREENCODE_WORKER_TOKEN"))
+    except ValueError as e:
+        sys.exit(str(e))
     worker_id = os.environ.get("GREENCODE_WORKER_ID", socket.gethostname())
     poll = float(os.environ.get("GREENCODE_POLL_SECONDS", "15"))
     print(f"Worker {worker_id} spør {client.base_url} hvert {poll:.0f}. sekund.")

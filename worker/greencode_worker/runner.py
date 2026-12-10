@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import os
+import signal
 import statistics
 import subprocess
+import tempfile
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -46,12 +49,49 @@ class MeasureResult:
                 f"kjøringer:             {len(self.runs)}")
 
 
+# Miljøvariabler målt kode får se. Alt annet (tokens, API-adresse, DATABASE_URL)
+# holdes unna, så et repo ikke kan lese hemmelighetene til workeren fra miljøet.
+_ENV_ALLOWLIST = ("PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "TERM", "TMPDIR",
+                  "USER", "LOGNAME", "SHELL")
+_STDERR_TAIL_BYTES = 2000
+
+
+def safe_env(extra: Optional[dict[str, str]] = None) -> dict[str, str]:
+    env = {k: os.environ[k] for k in _ENV_ALLOWLIST if k in os.environ}
+    env.setdefault("PATH", "/usr/local/bin:/usr/bin:/bin")
+    env.setdefault("HOME", tempfile.gettempdir())
+    env.update(extra or {})
+    return env
+
+
+def _kill_group(proc: subprocess.Popen) -> None:
+    """Dreper kommandoen og alt den har startet. Prosesser som blir hengende
+    igjen i bakgrunnen ville ellers brukt strøm under de neste målingene."""
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
 def _run_once(command: str, cwd: Optional[Path], timeout: float) -> None:
-    proc = subprocess.run(command, shell=True, cwd=cwd, stdout=subprocess.DEVNULL,
-                          stderr=subprocess.PIPE, timeout=timeout)
-    if proc.returncode != 0:
-        tail = proc.stderr.decode(errors="replace")[-2000:]
-        raise CommandFailed(f"Kommandoen avsluttet med kode {proc.returncode}:\n{tail}")
+    with tempfile.TemporaryFile() as err:
+        proc = subprocess.Popen(command, shell=True, cwd=cwd, env=safe_env(),
+                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=err, start_new_session=True)
+        try:
+            code = proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            _kill_group(proc)
+            proc.wait()
+            raise CommandFailed(f"Kommandoen nådde tidsgrensen på {timeout:.0f} s og ble stoppet. "
+                                "Gjør kommandoen raskere, eller del den opp.") from None
+        finally:
+            _kill_group(proc)
+        if code != 0:
+            size = err.seek(0, os.SEEK_END)
+            err.seek(max(0, size - _STDERR_TAIL_BYTES))
+            tail = err.read().decode(errors="replace")
+            raise CommandFailed(f"Kommandoen avsluttet med kode {code}:\n{tail}")
 
 
 def measure_idle(backend: EnergyBackend, seconds: float) -> float:
