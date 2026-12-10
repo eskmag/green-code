@@ -9,7 +9,9 @@ from typing import Any, Optional
 
 
 class ApiError(RuntimeError):
-    pass
+    def __init__(self, message: str, status: Optional[int] = None) -> None:
+        super().__init__(message)
+        self.status = status
 
 
 class ApiClient:
@@ -34,7 +36,7 @@ class ApiClient:
                 return json.loads(resp.read() or b"null")
         except urllib.error.HTTPError as e:
             detail = e.read().decode(errors="replace")[:500]
-            raise ApiError(f"{e.code} fra {path}: {detail}") from e
+            raise ApiError(f"{e.code} fra {path}: {detail}", status=e.code) from e
         except urllib.error.URLError as e:
             raise ApiError(f"Får ikke kontakt med {self.base_url}: {e.reason}") from e
 

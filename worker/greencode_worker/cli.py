@@ -85,6 +85,25 @@ class Heartbeat:
             print(f"Livstegn feilet (fortsetter): {e}", file=sys.stderr)
 
 
+def submit_with_retry(client, analysis_id: int, payload: dict, attempts: int = 6) -> bool:
+    """Laster opp resultatet og prøver igjen ved nettfeil. 409 betyr at jobben
+    er tatt tilbake av serveren, så da gir vi opp med en gang."""
+    delay = 5.0
+    for attempt in range(1, attempts + 1):
+        try:
+            client.submit(analysis_id, payload)
+            return True
+        except ApiError as e:
+            if e.status == 409:
+                print(f"Serveren godtok ikke resultatet for #{analysis_id}: {e}", file=sys.stderr)
+                return False
+            print(f"Opplasting feilet (forsøk {attempt}/{attempts}): {e}", file=sys.stderr)
+            if attempt < attempts:
+                time.sleep(delay)
+                delay = min(delay * 2, 120.0)
+    return False
+
+
 def process_job(job: dict, client: ApiClient, backend_name: str | None,
                 worker_id: str = "") -> None:
     jid = job["id"]
@@ -114,8 +133,14 @@ def process_job(job: dict, client: ApiClient, backend_name: str | None,
                 RuntimeError) as e:
             payload["error"] = str(e)[-5000:]
             print(f"Feilet: {e}", file=sys.stderr)
-    client.submit(jid, payload)
-    print(f"Resultat for #{jid} lastet opp ({payload['status']}).")
+        except Exception as e:  # noqa: BLE001 – workeren skal aldri dø på én jobb
+            payload["error"] = f"Uventet feil i workeren ({type(e).__name__}): {e}"[-5000:]
+            print(f"Uventet feil: {e!r}", file=sys.stderr)
+    if submit_with_retry(client, jid, payload):
+        print(f"Resultat for #{jid} lastet opp ({payload['status']}).")
+    else:
+        print(f"Resultatet for #{jid} ble ikke lastet opp. Jobben settes tilbake i kø "
+              "av serveren etter en time uten livstegn.", file=sys.stderr)
 
 
 def cmd_run(args: argparse.Namespace) -> int:

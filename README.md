@@ -40,7 +40,7 @@ Interaktiv dokumentasjon ligger på `/api/docs`.
 
 Jobbkøen er tabellen `analyses`. `claim` bruker `FOR UPDATE SKIP LOCKED`, så flere workere kan spørre samtidig uten å få samme jobb. Tabellene opprettes automatisk ved første forespørsel.
 
-Hvert `claim`-kall er også et livstegn: det oppdaterer `workers.last_seen_at`, og dashboardet viser tiden siden sist. Mens workeren måler, sender den `heartbeat` høyst én gang i minuttet, alltid mellom kjøringene og aldri mens målevinduet er åpent. En jobb i `running` uten livstegn i over en time settes tilbake i kø ved neste `claim`, og det skrives i `error`-feltet.
+Hvert `claim`-kall er også et livstegn: det oppdaterer `workers.last_seen_at`, og dashboardet viser tiden siden sist. Mens workeren måler, sender den `heartbeat` høyst én gang i minuttet, alltid mellom kjøringene og aldri mens målevinduet er åpent. En jobb i `running` uten livstegn i over en time settes tilbake i kø ved neste `claim`, og det skrives i `error`-feltet. Feiler opplastingen av et resultat, prøver workeren igjen med økende pause.
 
 ## API-tester
 
