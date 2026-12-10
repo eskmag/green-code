@@ -76,14 +76,17 @@ sudo -u greencode /opt/greencode/venv/bin/pip install /opt/greencode/src/worker
 sudo cp /opt/greencode/src/deploy/*.service /etc/systemd/system/
 sudo mkdir -p /etc/greencode
 sudo cp /opt/greencode/src/deploy/worker.env.example /etc/greencode/worker.env
-sudo chown root:greencode /etc/greencode/worker.env && sudo chmod 640 /etc/greencode/worker.env
+sudo chown root:root /etc/greencode/worker.env && sudo chmod 600 /etc/greencode/worker.env
 sudo nano /etc/greencode/worker.env      # lim inn WORKER_TOKEN og adressen
 sudo systemctl enable --now greencode-rapl greencode-worker
 
 # Sjekk
 sudo -u greencode /opt/greencode/venv/bin/greencode-worker info
 journalctl -u greencode-worker -f
+systemd-analyze security greencode-worker   # bør gi en lav risikoscore
 ```
+
+Tjenesten stenger privat nettverk (`IPAddressDeny`), så koden som måles ikke når ruteren eller andre maskiner hjemme. DNS må gå via systemd-resolved (`127.0.0.53`), som er standard på Ubuntu Server. Sjekk med `resolvectl status`.
 
 For stabile målinger:
 

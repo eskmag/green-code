@@ -7,17 +7,59 @@ Requires=greencode-rapl.service
 [Service]
 User=greencode
 Group=greencode
+# Leses av systemd som root før tjenesten starter. Filen skal være root:root 0600,
+# så verken workeren eller koden den måler kan lese den fra disk.
 EnvironmentFile=/etc/greencode/worker.env
 Environment=HOME=/tmp
 ExecStart=/opt/greencode/venv/bin/greencode-worker run
 Restart=on-failure
 RestartSec=30
-# Workeren kjører fremmed kode. Begrens hva den kan røre.
+
+# ---- Workeren kjører fremmed kode. Begrens hva den kan røre. ----
 NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+UMask=0077
+
+# Filsystem: alt skrivebeskyttet unntatt en privat /tmp
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
 ReadWritePaths=/tmp
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+# Skjuler andre brukeres prosesser. /proc/meminfo og cpuinfo er fortsatt synlige.
+ProtectProc=invisible
+
+# Prosesser og systemkall
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+# Avviste kall gir EPERM i stedet for å drepe prosessen, så programmer kan håndtere det.
+# Fase 3 (py-spy) trenger ptrace: da må @debug fortsatt være tillatt.
+SystemCallFilter=@system-service
+SystemCallFilter=~@mount @swap @reboot @raw-io @module @clock @cpu-emulation @obsolete
+SystemCallErrorNumber=EPERM
+
+# Nettverk: bare internett. Hjemmenettet, ruteren og skyens metadata-adresse er
+# stengt, også for koden som måles (barneprosesser arver regelen).
+# DNS går via systemd-resolved på 127.0.0.53, som er tillatt.
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+IPAddressAllow=localhost
+IPAddressDeny=10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 100.64.0.0/10 fc00::/7 fe80::/10
+
+# Ressurser: en løpsk prosess skal ikke kunne ta ned laptopen.
+# Ingen CPU-grense, siden den ville påvirket målingene.
+TasksMax=512
+MemoryMax=80%
+LimitCORE=0
 
 [Install]
 WantedBy=multi-user.target
