@@ -12,3 +12,4 @@ worker.env
 # Lokale notater og prosjektinstruksjoner
 docs/
 CLAUDE.md
+deploy/laptop-setup.md

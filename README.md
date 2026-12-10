@@ -65,36 +65,9 @@ DATABASE_URL=postgresql://postgres@localhost:5433/postgres pytest tests
 
 ## Oppsett på laptopen (Ubuntu Server)
 
-```bash
-# Bruker og installasjon
-sudo useradd --system --create-home --home-dir /opt/greencode greencode
-sudo -u greencode git clone https://github.com/eskmag/green-code /opt/greencode/src
-sudo -u greencode python3 -m venv /opt/greencode/venv
-sudo -u greencode /opt/greencode/venv/bin/pip install /opt/greencode/src/worker
+Hele oppsettet, med sjekkliste, sikkerhetstester og feilsøking, står i [`deploy/laptop-setup.md`](deploy/laptop-setup.md).
 
-# RAPL-tilgang og tjenester
-sudo cp /opt/greencode/src/deploy/*.service /etc/systemd/system/
-sudo mkdir -p /etc/greencode
-sudo cp /opt/greencode/src/deploy/worker.env.example /etc/greencode/worker.env
-sudo chown root:root /etc/greencode/worker.env && sudo chmod 600 /etc/greencode/worker.env
-sudo nano /etc/greencode/worker.env      # lim inn WORKER_TOKEN og adressen
-sudo systemctl enable --now greencode-rapl greencode-worker
-
-# Sjekk
-sudo -u greencode /opt/greencode/venv/bin/greencode-worker info
-journalctl -u greencode-worker -f
-systemd-analyze security greencode-worker   # bør gi en lav risikoscore
-```
-
-Tjenesten stenger privat nettverk (`IPAddressDeny`), så koden som måles ikke når ruteren eller andre maskiner hjemme. DNS må gå via systemd-resolved (`127.0.0.53`), som er standard på Ubuntu Server. Sjekk med `resolvectl status`.
-
-For stabile målinger:
-
-```bash
-sudo apt install linux-tools-common linux-tools-$(uname -r)
-sudo cpupower frequency-set -g performance
-# Lokket kan lukkes: sett HandleLidSwitch=ignore i /etc/systemd/logind.conf
-```
+Kort fortalt: workeren kjører som systembrukeren `greencode` under en herdet systemd-tjeneste, med tokenet i `/etc/greencode/worker.env` (`root:root 0600`). Tjenesten stenger privat nettverk, så DNS må gå via systemd-resolved på `127.0.0.53`.
 
 ## Måle lokalt uten API (fase 1)
 
