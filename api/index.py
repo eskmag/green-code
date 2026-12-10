@@ -56,6 +56,7 @@ CREATE TABLE IF NOT EXISTS workers (
     worker_id    TEXT PRIMARY KEY,
     last_seen_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+ALTER TABLE analyses ADD COLUMN IF NOT EXISTS heartbeat_at TIMESTAMPTZ;
 """
 
 app = FastAPI(title="green-code", version="0.1.0", docs_url="/api/docs",
@@ -129,6 +130,11 @@ class ResultIn(BaseModel):
 
 class ClaimIn(BaseModel):
     worker_id: str = Field(..., min_length=1, max_length=100)
+
+
+class HeartbeatIn(BaseModel):
+    worker_id: str = Field(..., min_length=1, max_length=100)
+    analysis_id: Optional[int] = None
 
 
 # ---------- Beregninger ----------
@@ -213,17 +219,21 @@ def claim_job(body: ClaimIn) -> Response | dict[str, Any]:
     """Gir workeren den eldste ventende jobben. SKIP LOCKED gjør at flere
     workere kan spørre samtidig uten å få samme jobb.
 
-    Hvert kall er også et livstegn fra workeren. Jobber som har stått i
-    'running' i over en time antas å høre til en død worker og settes tilbake i kø."""
+    Hvert kall er også et livstegn fra workeren. Jobber uten livstegn i over
+    en time antas å høre til en død worker og settes tilbake i kø."""
     with db() as conn:
+        _mark_seen(conn, body.worker_id)
         conn.execute(
-            "INSERT INTO workers (worker_id, last_seen_at) VALUES (%s, now()) "
-            "ON CONFLICT (worker_id) DO UPDATE SET last_seen_at = now()",
-            (body.worker_id,),
-        )
-        conn.execute(
-            "UPDATE analyses SET status = 'queued', worker_id = NULL, started_at = NULL "
-            "WHERE status = 'running' AND started_at < now() - interval '1 hour'"
+            """
+            UPDATE analyses
+               SET status = 'queued', worker_id = NULL, started_at = NULL,
+                   heartbeat_at = NULL,
+                   error = 'Satt tilbake i kø ' || to_char(now() AT TIME ZONE 'Europe/Oslo',
+                           'YYYY-MM-DD HH24:MI') || ': ingen livstegn fra ' || worker_id
+                           || ' på over en time. Måles på nytt.'
+             WHERE status = 'running'
+               AND COALESCE(heartbeat_at, started_at) < now() - interval '1 hour'
+            """
         )
         row = conn.execute(
             """
@@ -242,6 +252,30 @@ def claim_job(body: ClaimIn) -> Response | dict[str, Any]:
     if not row:
         return Response(status_code=204)
     return row
+
+
+def _mark_seen(conn: psycopg.Connection, worker_id: str) -> None:
+    conn.execute(
+        "INSERT INTO workers (worker_id, last_seen_at) VALUES (%s, now()) "
+        "ON CONFLICT (worker_id) DO UPDATE SET last_seen_at = now()",
+        (worker_id,),
+    )
+
+
+@app.post("/api/v1/worker/heartbeat", status_code=204, dependencies=[Depends(require_worker)])
+def worker_heartbeat(body: HeartbeatIn) -> Response:
+    """Livstegn mens workeren måler. Holder jobben i live så den ikke settes
+    tilbake i kø, men bare hvis det er workeren som har den."""
+    with db() as conn:
+        _mark_seen(conn, body.worker_id)
+        if body.analysis_id is not None:
+            conn.execute(
+                "UPDATE analyses SET heartbeat_at = now() "
+                "WHERE id = %s AND worker_id = %s AND status = 'running'",
+                (body.analysis_id, body.worker_id),
+            )
+        conn.commit()
+    return Response(status_code=204)
 
 
 @app.post("/api/v1/worker/analyses/{analysis_id}/result",

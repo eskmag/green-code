@@ -97,3 +97,69 @@ def test_worker_seen_time_updates_on_every_claim(client, sql):
 def test_workers_endpoint_needs_admin_token(client):
     assert client.get("/api/v1/workers").status_code == 401
     assert client.get("/api/v1/workers", headers=WORKER).status_code == 401
+
+
+# ---------- Livstegn under måling ----------
+
+def heartbeat(client, worker_id="w1", analysis_id=None):
+    return client.post("/api/v1/worker/heartbeat", headers=WORKER,
+                       json={"worker_id": worker_id, "analysis_id": analysis_id})
+
+
+def test_heartbeat_updates_worker_seen_time(client, sql):
+    claim(client, "laptop-1")
+    sql("UPDATE workers SET last_seen_at = now() - interval '10 minutes'")
+
+    assert heartbeat(client, "laptop-1").status_code == 204
+
+    assert client.get("/api/v1/workers", headers=ADMIN).json()[0]["seconds_since_seen"] < 10
+
+
+def test_heartbeat_needs_worker_token(client):
+    r = client.post("/api/v1/worker/heartbeat", headers=ADMIN, json={"worker_id": "w1"})
+    assert r.status_code == 401
+
+
+def test_long_job_with_recent_heartbeat_is_not_requeued(client, sql):
+    aid = queue(client)
+    claim(client, "w1")
+    sql("UPDATE analyses SET started_at = now() - interval '3 hours' WHERE id = %s", (aid,))
+
+    heartbeat(client, "w1", aid)
+
+    assert claim(client, "w2").status_code == 204
+    row = client.get(f"/api/v1/analyses/{aid}", headers=ADMIN).json()
+    assert row["status"] == "running"
+    assert row["worker_id"] == "w1"
+
+
+def test_job_with_old_heartbeat_is_requeued(client, sql):
+    aid = queue(client)
+    claim(client, "w1")
+    heartbeat(client, "w1", aid)
+    sql("UPDATE analyses SET started_at = now() - interval '3 hours', "
+        "heartbeat_at = now() - interval '2 hours' WHERE id = %s", (aid,))
+
+    assert claim(client, "w2").json()["id"] == aid
+
+
+def test_heartbeat_from_other_worker_does_not_keep_job_alive(client, sql):
+    aid = queue(client)
+    claim(client, "w1")
+    sql("UPDATE analyses SET started_at = now() - interval '2 hours' WHERE id = %s", (aid,))
+
+    heartbeat(client, "w-annen", aid)
+
+    assert claim(client, "w2").json()["id"] == aid
+
+
+def test_requeue_is_logged_in_error_field(client, sql):
+    aid = queue(client)
+    claim(client, "w1")
+    sql("UPDATE analyses SET started_at = now() - interval '2 hours' WHERE id = %s", (aid,))
+
+    claim(client, "w2")
+
+    error = client.get(f"/api/v1/analyses/{aid}", headers=ADMIN).json()["error"]
+    assert "tilbake i kø" in error
+    assert "w1" in error

@@ -98,7 +98,7 @@ async function loadWorkers() {
   const ws = await api("/api/v1/workers");
   if (!ws.length) { el.textContent = "Ingen worker har meldt seg ennå. Jobber blir stående i kø til en worker starter."; return; }
   el.textContent = ws.map(w => `${w.worker_id}: ${w.seconds_since_seen < 120 ? "aktiv" : "stille"}, sist sett for ${ago(w.seconds_since_seen)} siden`).join(" · ")
-    + (ws.every(w => w.seconds_since_seen >= 120) ? ". Workeren spør ikke mens den måler, så et lengre opphold kan bety en pågående måling. Ellers: sjekk at tjenesten kjører på laptopen." : "");
+    + (ws.every(w => w.seconds_since_seen >= 120) ? ". Workeren sender livstegn mellom kjøringene, så et opphold på noen minutter kan være én lang kjøring. Varer det lenger: sjekk at tjenesten kjører på laptopen (journalctl -u greencode-worker)." : "");
 }
 
 async function load() {

@@ -7,7 +7,7 @@ import subprocess
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 from .energy import EnergyBackend, Measurement
 
@@ -66,14 +66,20 @@ def measure_idle(backend: EnergyBackend, seconds: float) -> float:
 
 def measure_command(command: str, backend: EnergyBackend, *, cwd: Optional[Path] = None,
                     iterations: int = 10, warmup: int = 2, idle_seconds: float = 10.0,
-                    timeout: float = 600.0, log=print) -> MeasureResult:
+                    timeout: float = 600.0, log=print,
+                    between: Optional[Callable[[], None]] = None) -> MeasureResult:
+    """`between` kalles mellom kjøringene, aldri mens målevinduet er åpent.
+    Workeren bruker det til livstegn, så nettverkstrafikken ikke havner i målingen."""
+    tick = between or (lambda: None)
     log(f"Måler tomgang i {idle_seconds:.0f} s …")
     idle = measure_idle(backend, idle_seconds)
     for i in range(warmup):
+        tick()
         log(f"Oppvarming {i + 1}/{warmup}")
         _run_once(command, cwd, timeout)
     result = MeasureResult(backend=backend.name, precision=backend.precision, idle_watts=idle)
     for i in range(iterations):
+        tick()
         backend.start()
         _run_once(command, cwd, timeout)
         m = backend.stop()

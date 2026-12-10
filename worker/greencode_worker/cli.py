@@ -63,10 +63,34 @@ def _git(*args: str, cwd: Path | None = None) -> str:
                           text=True, timeout=300).stdout.strip()
 
 
-def process_job(job: dict, client: ApiClient, backend_name: str | None) -> None:
+HEARTBEAT_SECONDS = 60
+
+
+class Heartbeat:
+    """Sender livstegn høyst én gang per intervall. Feil logges, men stopper ikke målingen."""
+
+    def __init__(self, client, worker_id: str, analysis_id: int,
+                 interval: float = HEARTBEAT_SECONDS) -> None:
+        self.client, self.worker_id, self.analysis_id = client, worker_id, analysis_id
+        self.interval = interval
+        self.last = time.monotonic()
+
+    def __call__(self) -> None:
+        if time.monotonic() - self.last < self.interval:
+            return
+        self.last = time.monotonic()
+        try:
+            self.client.heartbeat(self.worker_id, self.analysis_id)
+        except ApiError as e:
+            print(f"Livstegn feilet (fortsetter): {e}", file=sys.stderr)
+
+
+def process_job(job: dict, client: ApiClient, backend_name: str | None,
+                worker_id: str = "") -> None:
     jid = job["id"]
     print(f"\n=== Analyse #{jid}: {job['repo_url']}@{job['ref']} ===")
     payload: dict = {"status": "failed"}
+    beat = Heartbeat(client, worker_id, jid)
     with tempfile.TemporaryDirectory(prefix=f"greencode-{jid}-") as tmp:
         src = Path(tmp) / "src"
         try:
@@ -80,6 +104,7 @@ def process_job(job: dict, client: ApiClient, backend_name: str | None) -> None:
                 job["command"], backend, cwd=src, iterations=job["iterations"],
                 warmup=int(os.environ.get("GREENCODE_WARMUP", "2")),
                 idle_seconds=float(os.environ.get("GREENCODE_IDLE_SECONDS", "10")),
+                between=beat,
             )
             payload.update(result.as_payload())
             payload["status"] = "done"
@@ -107,7 +132,7 @@ def cmd_run(args: argparse.Namespace) -> int:
             if args.once:
                 return 1
         if job:
-            process_job(job, client, args.backend)
+            process_job(job, client, args.backend, worker_id)
         elif args.once:
             print("Ingen jobber i køen.")
             return 0

@@ -41,5 +41,9 @@ class ApiClient:
     def claim(self, worker_id: str) -> Optional[dict[str, Any]]:
         return self._post("/api/v1/worker/claim", {"worker_id": worker_id})
 
+    def heartbeat(self, worker_id: str, analysis_id: Optional[int] = None) -> None:
+        self._post("/api/v1/worker/heartbeat",
+                   {"worker_id": worker_id, "analysis_id": analysis_id})
+
     def submit(self, analysis_id: int, payload: dict[str, Any]) -> Optional[dict[str, Any]]:
         return self._post(f"/api/v1/worker/analyses/{analysis_id}/result", payload)

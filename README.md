@@ -33,21 +33,23 @@ Dashboard / CLI ──► Vercel (FastAPI) ──► Neon Postgres
 | GET | `/api/v1/analyses/{id}` | admin |
 | GET | `/api/v1/workers` | admin |
 | POST | `/api/v1/worker/claim` | worker |
+| POST | `/api/v1/worker/heartbeat` | worker |
 | POST | `/api/v1/worker/analyses/{id}/result` | worker |
 
 Interaktiv dokumentasjon ligger på `/api/docs`.
 
 Jobbkøen er tabellen `analyses`. `claim` bruker `FOR UPDATE SKIP LOCKED`, så flere workere kan spørre samtidig uten å få samme jobb. Tabellene opprettes automatisk ved første forespørsel.
 
-Hvert `claim`-kall er også et livstegn: det oppdaterer `workers.last_seen_at`, og dashboardet viser tiden siden sist. Jobber som har stått i `running` i over en time settes tilbake i kø ved neste `claim`. Workeren spør ikke mens den måler, så et lengre opphold i livstegn kan være en pågående måling.
+Hvert `claim`-kall er også et livstegn: det oppdaterer `workers.last_seen_at`, og dashboardet viser tiden siden sist. Mens workeren måler, sender den `heartbeat` høyst én gang i minuttet, alltid mellom kjøringene og aldri mens målevinduet er åpent. En jobb i `running` uten livstegn i over en time settes tilbake i kø ved neste `claim`, og det skrives i `error`-feltet.
 
 ## API-tester
 
-Testene kjører mot ekte Postgres og tømmer tabellene, så pek `DATABASE_URL` på en lokal testdatabase (aldri produksjon):
+Testene kjører mot ekte Postgres og tømmer tabellene, så pek `DATABASE_URL` på en egen testdatabase (aldri produksjon eller en annen database du bruker):
 
 ```bash
+docker run -d --rm --name greencode-testdb -e POSTGRES_HOST_AUTH_METHOD=trust -p 127.0.0.1:5433:5432 postgres:17
 pip install -r requirements-dev.txt
-DATABASE_URL=postgresql://postgres@localhost:5432/postgres pytest tests
+DATABASE_URL=postgresql://postgres@localhost:5433/postgres pytest tests
 ```
 
 ## Oppsett på Vercel
