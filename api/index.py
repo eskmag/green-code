@@ -8,13 +8,18 @@ opp målingene; de trenger ingen åpne porter.
 from __future__ import annotations
 
 import hmac
+import json
 import os
+import re
 import statistics
 from contextlib import contextmanager
-from typing import Any, Iterator, Literal, Optional
+from typing import Annotated, Any, Iterator, Literal, Optional
+from urllib.parse import urlsplit
 
 import psycopg
-from fastapi import Depends, FastAPI, Header, HTTPException, Response
+from fastapi import Depends, FastAPI, Header, HTTPException, Path, Request, Response
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field, field_validator
@@ -62,6 +67,19 @@ ALTER TABLE analyses ADD COLUMN IF NOT EXISTS heartbeat_at TIMESTAMPTZ;
 app = FastAPI(title="green-code", version="0.1.0", docs_url="/api/docs",
               openapi_url="/api/openapi.json")
 
+
+@app.exception_handler(RequestValidationError)
+async def validation_error(_: Request, exc: RequestValidationError) -> JSONResponse:
+    """Sier hvilket felt som er feil, uten å sende innsendte verdier tilbake."""
+    errors = [{"felt": ".".join(str(p) for p in e["loc"] if p != "body"), "feil": e["msg"].removeprefix("Value error, ")}
+              for e in exc.errors()]
+    first = errors[0] if errors else {"felt": "", "feil": "ugyldig forespørsel"}
+    return JSONResponse(status_code=422, content={
+        "detail": f"Ugyldig verdi i «{first['felt']}»: {first['feil']}. Rett feltet og prøv igjen.",
+        "errors": errors,
+    })
+
+
 _schema_ready = False
 
 
@@ -82,7 +100,8 @@ def _token_check(expected: str, authorization: Optional[str]) -> None:
     if not expected:
         raise HTTPException(503, "Tokenet er ikke satt i miljøvariablene på serveren.")
     supplied = (authorization or "").removeprefix("Bearer ").strip()
-    if not hmac.compare_digest(supplied, expected):
+    # Sammenlign som bytes: compare_digest feiler på str med tegn utenfor ASCII.
+    if not hmac.compare_digest(supplied.encode(), expected.encode()):
         raise HTTPException(401, "Ugyldig eller manglende token.")
 
 
@@ -96,9 +115,15 @@ def require_worker(authorization: Optional[str] = Header(None)) -> None:
 
 # ---------- Modeller ----------
 
+# Git-refer som gren- og tagnavn. Ingen ledende bindestrek (ville blitt lest som
+# et flagg til git), ingen mellomrom, kontrolltegn eller "..".
+_REF_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._/-]*$")
+DbId = Annotated[int, Path(ge=1, le=2**63 - 1)]
+
+
 class AnalysisIn(BaseModel):
     repo_url: str = Field(..., max_length=500)
-    ref: str = Field("main", max_length=200)
+    ref: str = Field("main", min_length=1, max_length=200)
     setup: Optional[str] = Field(None, max_length=1000,
                                  description="Kjøres én gang før målingen, telles ikke")
     command: str = Field(..., min_length=1, max_length=1000)
@@ -107,25 +132,50 @@ class AnalysisIn(BaseModel):
     @field_validator("repo_url")
     @classmethod
     def https_only(cls, v: str) -> str:
-        if not v.startswith("https://"):
-            raise ValueError("repo_url må være en https://-adresse")
+        if not v.startswith("https://") or any(c.isspace() or ord(c) < 32 for c in v):
+            raise ValueError("repo_url må være en https://-adresse uten mellomrom")
+        parts = urlsplit(v)
+        if not parts.hostname:
+            raise ValueError("repo_url mangler vertsnavn, for eksempel https://github.com/bruker/repo")
+        if parts.username or parts.password:
+            raise ValueError("repo_url kan ikke inneholde brukernavn eller passord. "
+                             "Bare offentlige repoer støttes.")
+        return v
+
+    @field_validator("ref")
+    @classmethod
+    def safe_ref(cls, v: str) -> str:
+        if not _REF_RE.match(v) or ".." in v or v.endswith((".", "/", ".lock")):
+            raise ValueError("ref må være et gren- eller tagnavn (bokstaver, tall, . _ / -) "
+                             "og kan ikke starte med bindestrek")
         return v
 
 
 class RunIn(BaseModel):
-    joules: float = Field(..., ge=0)
-    seconds: float = Field(..., gt=0)
+    joules: float = Field(..., ge=0, allow_inf_nan=False)
+    seconds: float = Field(..., gt=0, allow_inf_nan=False)
+
+
+META_MAX_BYTES = 10_000
 
 
 class ResultIn(BaseModel):
+    worker_id: str = Field(..., min_length=1, max_length=100)
     status: Literal["done", "failed"]
-    commit_sha: Optional[str] = None
-    backend: Optional[str] = None
-    precision: Optional[str] = None
-    idle_watts: Optional[float] = Field(None, ge=0)
-    runs: list[RunIn] = []
-    meta: dict[str, Any] = {}
+    commit_sha: Optional[str] = Field(None, max_length=64)
+    backend: Optional[str] = Field(None, max_length=50)
+    precision: Optional[str] = Field(None, max_length=50)
+    idle_watts: Optional[float] = Field(None, ge=0, allow_inf_nan=False)
+    runs: list[RunIn] = Field(default_factory=list, max_length=100)
+    meta: dict[str, Any] = Field(default_factory=dict)
     error: Optional[str] = Field(None, max_length=5000)
+
+    @field_validator("meta")
+    @classmethod
+    def small_meta(cls, v: dict[str, Any]) -> dict[str, Any]:
+        if len(json.dumps(v)) > META_MAX_BYTES:
+            raise ValueError(f"meta kan være på høyst {META_MAX_BYTES} byte")
+        return v
 
 
 class ClaimIn(BaseModel):
@@ -134,7 +184,7 @@ class ClaimIn(BaseModel):
 
 class HeartbeatIn(BaseModel):
     worker_id: str = Field(..., min_length=1, max_length=100)
-    analysis_id: Optional[int] = None
+    analysis_id: Optional[int] = Field(None, ge=1, le=2**63 - 1)
 
 
 # ---------- Beregninger ----------
@@ -195,7 +245,7 @@ def list_analyses(limit: int = 50) -> list[dict[str, Any]]:
 
 
 @app.get("/api/v1/analyses/{analysis_id}", dependencies=[Depends(require_admin)])
-def get_analysis(analysis_id: int) -> dict[str, Any]:
+def get_analysis(analysis_id: DbId) -> dict[str, Any]:
     with db() as conn:
         row = conn.execute("SELECT * FROM analyses WHERE id = %s", (analysis_id,)).fetchone()
     if not row:
@@ -280,7 +330,7 @@ def worker_heartbeat(body: HeartbeatIn) -> Response:
 
 @app.post("/api/v1/worker/analyses/{analysis_id}/result",
           dependencies=[Depends(require_worker)])
-def submit_result(analysis_id: int, body: ResultIn) -> dict[str, Any]:
+def submit_result(analysis_id: DbId, body: ResultIn) -> dict[str, Any]:
     summary = None
     if body.status == "done":
         if not body.runs:
@@ -293,15 +343,16 @@ def submit_result(analysis_id: int, body: ResultIn) -> dict[str, Any]:
                SET status = %s, commit_sha = %s, backend = %s, precision = %s,
                    idle_watts = %s, runs = %s, summary = %s, meta = %s, error = %s,
                    finished_at = now()
-             WHERE id = %s AND status = 'running'
+             WHERE id = %s AND status = 'running' AND worker_id = %s
          RETURNING id, status, summary
             """,
             (body.status, body.commit_sha, body.backend, body.precision, body.idle_watts,
              Jsonb([r.model_dump() for r in body.runs]),
              Jsonb(summary) if summary else None, Jsonb(body.meta), body.error,
-             analysis_id),
+             analysis_id, body.worker_id),
         ).fetchone()
         conn.commit()
     if not row:
-        raise HTTPException(409, "Analysen finnes ikke eller kjører ikke.")
+        raise HTTPException(409, "Analysen finnes ikke, kjører ikke eller er tatt over av en annen "
+                                 "worker. Resultatet er ikke lagret.")
     return row

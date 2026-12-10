@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -21,6 +22,13 @@ from . import __version__
 from .client import ApiClient, ApiError
 from .energy import EstimateBackend, RaplBackend, pick_backend
 from .runner import CommandFailed, measure_command
+
+# Samme regel som i API-et. Workeren sjekker selv også, i tilfelle API-et er kompromittert.
+_REF_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._/-]*$")
+
+
+class JobRejected(RuntimeError):
+    pass
 
 
 def _env(name: str, default: str | None = None) -> str:
@@ -61,6 +69,21 @@ def cmd_measure(args: argparse.Namespace) -> int:
 def _git(*args: str, cwd: Path | None = None) -> str:
     return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True,
                           text=True, timeout=300).stdout.strip()
+
+
+def _check_job(job: dict) -> None:
+    url, ref = str(job.get("repo_url", "")), str(job.get("ref", ""))
+    if not url.startswith("https://") or any(c.isspace() for c in url):
+        raise JobRejected(f"Avviste jobben: repo_url må være en https://-adresse, fikk {url!r}.")
+    if not _REF_RE.match(ref) or ".." in ref:
+        raise JobRejected(f"Avviste jobben: ugyldig ref {ref!r}. Bruk et gren- eller tagnavn.")
+
+
+def _clone(url: str, ref: str, dest: Path) -> None:
+    # Bare https, ingen undermoduler, og "--" så url og mappe aldri leses som flagg.
+    _git("-c", "protocol.allow=never", "-c", "protocol.https.allow=always",
+         "clone", "--depth", "1", "--no-recurse-submodules", "--branch", ref,
+         "--", url, str(dest))
 
 
 HEARTBEAT_SECONDS = 60
@@ -108,12 +131,13 @@ def process_job(job: dict, client: ApiClient, backend_name: str | None,
                 worker_id: str = "") -> None:
     jid = job["id"]
     print(f"\n=== Analyse #{jid}: {job['repo_url']}@{job['ref']} ===")
-    payload: dict = {"status": "failed"}
+    payload: dict = {"status": "failed", "worker_id": worker_id}
     beat = Heartbeat(client, worker_id, jid)
     with tempfile.TemporaryDirectory(prefix=f"greencode-{jid}-") as tmp:
         src = Path(tmp) / "src"
         try:
-            _git("clone", "--depth", "1", "--branch", job["ref"], job["repo_url"], str(src))
+            _check_job(job)
+            _clone(job["repo_url"], job["ref"], src)
             payload["commit_sha"] = _git("rev-parse", "HEAD", cwd=src)
             if job.get("setup"):
                 print(f"Setup (måles ikke): {job['setup']}")

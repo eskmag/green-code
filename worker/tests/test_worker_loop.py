@@ -93,3 +93,4 @@ def test_unexpected_error_in_job_is_reported_as_failed(monkeypatch):
 
     assert client.submits[-1]["status"] == "failed"
     assert "noe uventet" in client.submits[-1]["error"]
+    assert client.submits[-1]["worker_id"] == "w1"

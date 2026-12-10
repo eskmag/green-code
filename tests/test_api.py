@@ -9,6 +9,14 @@ def queue(client):
     return r.json()["id"]
 
 
+def result(client, aid, worker_id="w1", **body):
+    body.setdefault("status", "done")
+    if body["status"] == "done":
+        body.setdefault("runs", [{"joules": 3.0, "seconds": 1.0}])
+    return client.post(f"/api/v1/worker/analyses/{aid}/result", headers=WORKER,
+                       json={"worker_id": worker_id, **body})
+
+
 def claim(client, worker_id="w1"):
     return client.post("/api/v1/worker/claim", json={"worker_id": worker_id}, headers=WORKER)
 
@@ -20,9 +28,8 @@ def test_full_flow_gives_net_energy_and_co2(client):
     job = claim(client).json()
     assert job["id"] == aid
 
-    r = client.post(f"/api/v1/worker/analyses/{aid}/result", headers=WORKER, json={
-        "status": "done", "backend": "rapl", "idle_watts": 2.0,
-        "runs": [{"joules": 12.0, "seconds": 2.0}, {"joules": 14.0, "seconds": 2.0}]})
+    r = result(client, aid, backend="rapl", idle_watts=2.0,
+               runs=[{"joules": 12.0, "seconds": 2.0}, {"joules": 14.0, "seconds": 2.0}])
     assert r.status_code == 200
     s = r.json()["summary"]
     assert s["joules_net_median"] == 9.0  # median av 8 og 10
@@ -63,8 +70,7 @@ def test_job_running_under_an_hour_is_left_alone(client, sql):
 def test_finished_results_are_never_requeued(client, sql):
     aid = queue(client)
     claim(client)
-    client.post(f"/api/v1/worker/analyses/{aid}/result", headers=WORKER, json={
-        "status": "failed", "error": "feilet med vilje"})
+    result(client, aid, status="failed", error="feilet med vilje")
     sql("UPDATE analyses SET started_at = now() - interval '5 hours' WHERE id = %s", (aid,))
 
     assert claim(client, "w2").status_code == 204
@@ -163,3 +169,64 @@ def test_requeue_is_logged_in_error_field(client, sql):
     error = client.get(f"/api/v1/analyses/{aid}", headers=ADMIN).json()["error"]
     assert "tilbake i kø" in error
     assert "w1" in error
+
+
+# ---------- Sikkerhet ----------
+
+import pytest  # noqa: E402
+
+
+@pytest.mark.parametrize("ref", ["--upload-pack=touch /tmp/x", "-b", "main..dev", "a b",
+                                 "main\nx", "", "refs/../x", "main;rm -rf /"])
+def test_unsafe_refs_are_rejected(client, ref):
+    r = client.post("/api/v1/analyses", json={**NEW, "ref": ref}, headers=ADMIN)
+    assert r.status_code == 422
+
+
+@pytest.mark.parametrize("ref", ["main", "v1.2.3", "feature/energi", "release-2026_12"])
+def test_normal_refs_are_accepted(client, ref):
+    assert client.post("/api/v1/analyses", json={**NEW, "ref": ref}, headers=ADMIN).status_code == 201
+
+
+@pytest.mark.parametrize("url", ["http://github.com/a/b", "https://user:hemmelig@github.com/a/b",
+                                 "https:///a/b", "https://github.com/a/b\n", "file:///etc/passwd",
+                                 "https://github.com/a b"])
+def test_unsafe_repo_urls_are_rejected(client, url):
+    assert client.post("/api/v1/analyses", json={**NEW, "repo_url": url}, headers=ADMIN).status_code == 422
+
+
+def test_result_from_other_worker_is_rejected(client):
+    aid = queue(client)
+    claim(client, "w1")
+
+    assert result(client, aid, worker_id="w-annen").status_code == 409
+    assert client.get(f"/api/v1/analyses/{aid}", headers=ADMIN).json()["status"] == "running"
+
+
+def test_infinite_energy_is_rejected(client):
+    aid = queue(client)
+    claim(client, "w1")
+    r = client.post(f"/api/v1/worker/analyses/{aid}/result", headers={**WORKER, "Content-Type": "application/json"},
+                    content=b'{"worker_id":"w1","status":"done","runs":[{"joules":Infinity,"seconds":1}]}')
+    assert r.status_code == 422
+
+
+def test_too_many_runs_are_rejected(client):
+    aid = queue(client)
+    claim(client, "w1")
+    assert result(client, aid, runs=[{"joules": 1.0, "seconds": 1.0}] * 101).status_code == 422
+
+
+def test_oversized_meta_is_rejected(client):
+    aid = queue(client)
+    claim(client, "w1")
+    assert result(client, aid, meta={"x": "a" * 20_000}).status_code == 422
+
+
+def test_non_ascii_token_gives_401_not_500(client):
+    r = client.get("/api/v1/analyses", headers={"Authorization": "Bearer æøå".encode()})
+    assert r.status_code == 401
+
+
+def test_huge_analysis_id_gives_client_error_not_500(client):
+    assert client.get(f"/api/v1/analyses/{2**70}", headers=ADMIN).status_code in (404, 422)
