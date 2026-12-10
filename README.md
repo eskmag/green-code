@@ -110,10 +110,16 @@ På Mac og andre maskiner uten RAPL brukes et grovt estimat (CPU-tid × watt per
 
 Workeren kjører kode fra repoene du legger i køen. Derfor:
 
-- Bare den som har `ADMIN_TOKEN` kan legge inn analyser.
-- Bare `https://`-repoer godtas.
-- systemd-tjenesten kjører som en egen bruker uten tilgang til `/home` og med skrivebeskyttet system.
-- Docker-sandkasse med `--network none` kommer i fase 2. Fram til da: legg bare inn kode du stoler på.
+- Bare den som har `ADMIN_TOKEN` kan legge inn analyser. Bare `WORKER_TOKEN` kan hente jobber og laste opp resultater, og bare til jobber den selv har.
+- Bare offentlige `https://`-repoer godtas, uten brukernavn eller passord i adressen. `ref` må være et vanlig gren- eller tagnavn. Workeren sjekker begge på nytt og kloner med bare https, uten undermoduler.
+- Koden som måles får et renset miljø uten tokens. Workerprosessen er ikke-dumpbar, så tokenet kan ikke leses fra `/proc` av koden den starter. `worker.env` eies av root og leses bare av systemd.
+- Tidsavbrudd dreper hele prosessgruppen, så ingen prosesser blir hengende igjen og bruker strøm under neste måling.
+- Workeren følger aldri HTTP-videresendinger (de ville tatt med tokenet) og nekter `http://` utenom localhost.
+- systemd-tjenesten kjører som egen bruker uten capabilities, med skrivebeskyttet system, filtrerte systemkall, minnegrense og uten tilgang til privat nettverk.
+- API-et mellomlagrer aldri svar, sender ikke innsendte verdier tilbake i feilmeldinger, og har `/api/docs` av i produksjon (`ENABLE_API_DOCS=1` slår det på lokalt).
+- Dashboardet har en streng Content-Security-Policy, så et XSS-hull ikke kan sende admin-tokenet ut.
+
+**Kjent begrensning fram til fase 2:** koden som måles kjører som samme bruker som workeren. Den kan dermed nå internett og lese det workeren kan lese. Docker med `--network none` og egen bruker løser dette. Fram til da: legg bare inn kode du stoler på.
 
 ## Veikart
 
