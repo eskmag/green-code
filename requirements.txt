@@ -1,3 +1,5 @@
-fastapi==0.115.6
-pydantic==2.10.4
-psycopg[binary]==3.2.3
+fastapi==0.165.2
+pydantic==2.14.4
+psycopg[binary]==3.3.10
+# Kommer inn via FastAPI. Pinnet eksakt (minst 1.3.1 for kjente sårbarheter).
+starlette==1.10.0
