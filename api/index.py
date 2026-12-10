@@ -64,8 +64,11 @@ CREATE TABLE IF NOT EXISTS workers (
 ALTER TABLE analyses ADD COLUMN IF NOT EXISTS heartbeat_at TIMESTAMPTZ;
 """
 
-app = FastAPI(title="green-code", version="0.1.0", docs_url="/api/docs",
-              openapi_url="/api/openapi.json")
+# API-dokumentasjonen er av i produksjon. Sett ENABLE_API_DOCS=1 lokalt for å se den.
+_DOCS = os.environ.get("ENABLE_API_DOCS") == "1"
+app = FastAPI(title="green-code", version="0.1.0",
+              docs_url="/api/docs" if _DOCS else None, redoc_url=None,
+              openapi_url="/api/openapi.json" if _DOCS else None)
 
 
 @app.exception_handler(RequestValidationError)
@@ -79,6 +82,14 @@ async def validation_error(_: Request, exc: RequestValidationError) -> JSONRespo
         "errors": errors,
     })
 
+
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    response = await call_next(request)
+    # Svarene inneholder data bak token: aldri mellomlagre dem i nettleser eller CDN.
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    return response
 
 _schema_ready = False
 

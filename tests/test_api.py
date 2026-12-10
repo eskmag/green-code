@@ -230,3 +230,14 @@ def test_non_ascii_token_gives_401_not_500(client):
 
 def test_huge_analysis_id_gives_client_error_not_500(client):
     assert client.get(f"/api/v1/analyses/{2**70}", headers=ADMIN).status_code in (404, 422)
+
+
+def test_api_responses_are_not_cached_and_not_sniffed(client):
+    r = client.get("/api/v1/analyses", headers=ADMIN)
+    assert r.headers["cache-control"] == "no-store"
+    assert r.headers["x-content-type-options"] == "nosniff"
+
+
+def test_api_docs_are_off_by_default(client):
+    assert client.get("/api/docs").status_code == 404
+    assert client.get("/api/openapi.json").status_code == 404

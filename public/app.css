@@ -1,0 +1,28 @@
+:root{--bg:#f4f6f5;--paper:#fff;--ink:#16232a;--muted:#56656c;--line:#cdd6d6;--accent:#3d6a8c;--energy:#7a4a0c;--energy-bg:#f8ecd9;--ok:#24452a;--ok-bg:#e6f0e6;--bad:#8a2c14;--bad-bg:#fbe3dc;
+--display:"Bricolage Grotesque",system-ui,sans-serif;--mono:"JetBrains Mono",ui-monospace,monospace}
+@media (prefers-color-scheme:dark){:root{--bg:#11181b;--paper:#172126;--ink:#e3eaec;--muted:#97a6ab;--line:#2c3a40;--accent:#6f9dbf;--energy:#e3a24b;--energy-bg:#33261a;--ok:#d3ead4;--ok-bg:#1b2e1e;--bad:#f3c2b5;--bad-bg:#3a1f18;color-scheme:dark}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 "IBM Plex Sans",system-ui,sans-serif}
+.wrap{max-width:1100px;margin:0 auto;padding:28px 16px 64px;display:flex;flex-direction:column;gap:24px}
+h1{font:700 32px var(--display);margin:0}
+h2{font:700 19px var(--display);margin:0 0 12px}
+.card{background:var(--paper);border:1px solid var(--line);border-radius:10px;padding:18px 20px}
+label{display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--muted)}
+input{font:14px var(--mono);padding:9px 10px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink);min-width:0}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}
+button{font:600 14px "IBM Plex Sans",sans-serif;background:var(--ink);color:var(--bg);border:0;border-radius:6px;padding:11px 18px;min-height:44px;cursor:pointer}
+button.ghost{background:transparent;color:var(--ink);border:1px solid var(--line)}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end}
+.tbl{overflow-x:auto}
+table{border-collapse:collapse;width:100%;min-width:720px;font-size:14px}
+th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font:500 11px var(--mono);letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
+td.num{font-family:var(--mono);font-variant-numeric:tabular-nums;white-space:nowrap}
+.chip{font:600 12px "IBM Plex Sans",sans-serif;padding:2px 8px;border-radius:4px;white-space:nowrap}
+.queued,.running{background:var(--energy-bg);color:var(--energy)}.done{background:var(--ok-bg);color:var(--ok)}.failed{background:var(--bad-bg);color:var(--bad)}
+.muted{color:var(--muted);font-size:13px}
+.err{color:var(--bad);font-size:13px;min-height:1em}
+code{font:12.5px var(--mono)}
+.grow{flex:1 1 320px}
+.row.head{justify-content:space-between;align-items:center;margin-bottom:8px}
+h2.flush{margin:0}
